@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matches / Differs 20s Digit Scanner</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; padding: 16px; max-width: 760px; margin: auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: 100%; }
+    select, button { padding: 10px 12px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #fff; font-size: 14px; cursor: pointer; flex: 1; }
+    button { background: #2563eb; border-color: #2563eb; font-weight: 600; }
+    .status-bar { display: flex; justify-content: space-between; background: #1e293b; padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; margin-bottom: 16px; font-size: 13px; }
+    .timer { font-weight: 700; color: #facc15; }
+    .signal-box { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+    .card { background: #1e293b; padding: 14px; border-radius: 10px; border: 1px solid #334155; }
+    .card.primary { border-color: #10b981; background: linear-gradient(145deg, #1e293b, #064e3b44); }
+    .label { font-size: 11px; letter-spacing: 0.04em; color: #94a3b8; font-weight: 700; }
+    .digit { font-size: 32px; font-weight: 800; margin: 6px 0; }
+    .primary .digit { color: #10b981; }
+    .secondary .digit { color: #38bdf8; }
+    .sub { font-size: 12px; color: #cbd5e1; }
+    .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .cell { background: #1e293b; padding: 10px 6px; border-radius: 8px; text-align: center; border: 1px solid #334155; }
+    .cell.active-match { border-color: #10b981; box-shadow: 0 0 0 1px #10b981; }
+    .cell.active-differ { border-color: #38bdf8; }
+    .bar-bg { height: 5px; background: #0f172a; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+    .bar-fill { height: 100%; background: #64748b; }
+    .cell.active-match .bar-fill { background: #10b981; }
+    .cell.active-differ .bar-fill { background: #38bdf8; }
+    .ribbon { margin-top: 16px; background: #1e293b; padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; font-size: 12px; color: #94a3b8; overflow-x: auto; white-space: nowrap; }
+    .ribbon span { display: inline-block; margin-left: 5px; padding: 2px 6px; border-radius: 4px; background: #0f172a; color: #f8fafc; font-weight: 700; }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <h2 style="margin:0; font-size:20px;">Matches / Differs 20s Scanner</h2>
+    <div class="controls">
+      <select id="market">
+        <option value="R_100">Volatility 100 (R_100)</option>
+        <option value="1HZ100V">Volatility 100 (1s)</option>
+        <option value="R_75">Volatility 75 (R_75)</option>
+        <option value="1HZ75V">Volatility 75 (1s)</option>
+        <option value="R_50">Volatility 50 (R_50)</option>
+        <option value="R_25">Volatility 25 (R_25)</option>
+        <option value="R_10">Volatility 10 (R_10)</option>
+      </select>
+      <button id="refreshBtn">Refresh Now</button>
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <div id="status">Connecting...</div>
+    <div>Refresh: <span class="timer" id="countdown">20s</span></div>
+  </div>
+
+  <div class="signal-box">
+    <div class="card primary">
+      <div class="label">MATCHES (HIGHEST %)</div>
+      <div class="digit" id="matchDigit">-</div>
+      <div class="sub" id="matchPct">Loading ticks...</div>
+    </div>
+    <div class="card secondary">
+      <div class="label">DIFFERS (LOWEST %)</div>
+      <div class="digit" id="differDigit">-</div>
+      <div class="sub" id="differPct">Held 20s</div>
+    </div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+  <div class="ribbon" id="ribbon">Last 10: -</div>
+
+  <script>
+    const WS_URL = "wss://https://derivws.com";
+    const SAMPLE_SIZE = 100;
+    const REFRESH_SECONDS = 20;
+
+    let ws;
+    let timerId = null;
+    let secondsLeft = REFRESH_SECONDS;
+    let digits = [];
+    let pipSize = 2;
+    let lockedMatch = null;
+    let lockedDiffer = null;
+
+    function extractLastDigit(quote, decimals) {
+      const formatted = Number(quote).toFixed(decimals);
+      return Number(formatted[formatted.length - 1]);
+    }
+
+    function calculateAndLockEntry() {
+      if (digits.length === 0) return;
+
+      const counts = Array(10).fill(0);
+      digits.forEach(d => counts[d]++);
+
+      let highestDigit = 0;
+      let lowestDigit = 0;
+
+      for (let i = 1; i < 10; i++) {
+        if (counts[i] > counts[highestDigit]) highestDigit = i;
+        if (counts[i] < counts[lowestDigit]) lowestDigit = i;
+      }
+
+      lockedMatch = highestDigit;
+      lockedDiffer = lowestDigit;
+
+      const matchPercent = ((counts[lockedMatch] / digits.length) * 100).toFixed(1);
+      const differPercent = ((counts[lockedDiffer] / digits.length) * 100).toFixed(1);
+
+      document.getElementById("matchDigit").textContent = `Digit ${lockedMatch}`;
+      document.getElementById("matchPct").textContent = `${matchPercent}% (${counts[lockedMatch]}/${digits.length})`;
+
+      document.getElementById("differDigit").textContent = `Digit ${lockedDiffer}`;
+      document.getElementById("differPct").textContent = `${differPercent}% (${counts[lockedDiffer]}/${digits.length})`;
+
+      renderGrid();
+    }
+
+    function start20SecondTimer() {
+      if (timerId) clearInterval(timerId);
+      secondsLeft = REFRESH_SECONDS;
+      document.getElementById("countdown").textContent = `${secondsLeft}s`;
+
+      timerId = setInterval(() => {
+        secondsLeft--;
+        if (secondsLeft <= 0) {
+          calculateAndLockEntry();
+          secondsLeft = REFRESH_SECONDS;
+        }
+        document.getElementById("countdown").textContent = `${secondsLeft}s`;
+      }, 1000);
+    }
+
+    function renderGrid() {
+      const counts = Array(10).fill(0);
+      digits.forEach(d => counts[d]++);
+      const total = digits.length || 1;
+
+      document.getElementById("grid").innerHTML = counts.map((count, digit) => {
+        const pct = ((count / total) * 100).toFixed(1);
+        let extraClass = "";
+        if (digit === lockedMatch) extraClass = "active-match";
+        else if (digit === lockedDiffer) extraClass = "active-differ";
+
+        return `
+          <div class="cell ${extraClass}">
+            <div style="font-size:10px; color:#94a3b8;">DIGIT</div>
+            <div style="font-size:18px; font-weight:800; margin:2px 0;">${digit}</div>
+            <div style="font-size:12px; font-weight:600;">${pct}%</div>
+            <div class="bar-bg">
+              <div class="bar-fill" style="width: ${Math.min(pct * 4, 100)}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      const recent = digits.slice(-10).map(d => `<span>${d}</span>`).join("");
+      document.getElementById("ribbon").innerHTML = `Last 10: ${recent}`;
+    }
+
+    function connectMarket(symbol) {
+      if (ws) ws.close();
+      if (timerId) clearInterval(timerId);
+      digits = [];
+      lockedMatch = null;
+      lockedDiffer = null;
+      document.getElementById("status").textContent = `Loading ${symbol}...`;
+
+      ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          ticks_history: symbol,
+          end: "latest",
+          count: SAMPLE_SIZE,
+          style: "ticks",
+          subscribe: 1
+        }));
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+
+        if (data.msg_type === "history") {
+          pipSize = data.pip_size ?? 2;
+          digits = data.history.prices.map(p => extractLastDigit(p, pipSize));
+          calculateAndLockEntry();
+          start20SecondTimer();
+          document.getElementById("status").textContent = `Live: ${symbol}`;
+        }
+
+        if (data.msg_type === "tick") {
+          const d = extractLastDigit(data.tick.quote, pipSize);
+          digits.push(d);
+          if (digits.length > SAMPLE_SIZE) digits.shift();
+          renderGrid();
+        }
+      };
+
+      ws.onerror = () => {
+        document.getElementById("status").textContent = "Error — tap Refresh";
+      };
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      connectMarket(document.getElementById("market").value);
+    });
+
+    document.getElementById("market").addEventListener("change", (e) => {
+      connectMarket(e.target.value);
+    });
+
+    connectMarket("R_100");
+  </script>
+</body>
+</html>
